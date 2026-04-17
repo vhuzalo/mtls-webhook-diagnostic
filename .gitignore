@@ -1,0 +1,12 @@
+.env
+.idea/
+.vscode/
+target/
+nginx/logs/*.log
+nginx/logs/*.json
+nginx/certs/tls.crt
+nginx/certs/tls.key
+nginx/client-ca/*.crt
+nginx/letsencrypt/
+examples/dev-client/
+*.swp

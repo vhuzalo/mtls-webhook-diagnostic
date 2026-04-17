@@ -1,0 +1,8 @@
+.git
+.idea
+.vscode
+target
+nginx/logs
+nginx/certs
+nginx/letsencrypt
+examples

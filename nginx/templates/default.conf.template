@@ -1,0 +1,110 @@
+map $ssl_client_escaped_cert $client_cert_present {
+    default "true";
+    "" "false";
+}
+
+map $ssl_client_verify $client_cert_status {
+    default "INVALID";
+    "NONE" "ABSENT";
+    "SUCCESS" "PRESENT";
+}
+
+log_format mtls_json escape=json
+    '{"time":"$time_iso8601",'
+    '"requestId":"$request_id",'
+    '"remoteAddr":"$remote_addr",'
+    '"forwardedFor":"$http_x_forwarded_for",'
+    '"method":"$request_method",'
+    '"uri":"$request_uri",'
+    '"status":$status,'
+    '"host":"$host",'
+    '"requestLength":$request_length,'
+    '"bodyBytesSent":$body_bytes_sent,'
+    '"requestTime":"$request_time",'
+    '"userAgent":"$http_user_agent",'
+    '"contentType":"$content_type",'
+    '"sslProtocol":"$ssl_protocol",'
+    '"sslCipher":"$ssl_cipher",'
+    '"clientCertStatus":"$client_cert_status",'
+    '"clientCertPresent":"$client_cert_present",'
+    '"clientCertVerify":"$ssl_client_verify",'
+    '"clientCertSubject":"$ssl_client_s_dn",'
+    '"clientCertIssuer":"$ssl_client_i_dn",'
+    '"clientCertSerial":"$ssl_client_serial",'
+    '"clientCertValidFrom":"$ssl_client_v_start",'
+    '"clientCertValidTo":"$ssl_client_v_end",'
+    '"clientCertFingerprint":"$ssl_client_fingerprint"}';
+
+upstream backend_upstream {
+    server ${UPSTREAM_HOST}:${UPSTREAM_PORT};
+    keepalive 16;
+}
+
+server {
+    listen 80;
+    server_name ${SERVER_NAME};
+
+    access_log /var/log/nginx/http_access.log mtls_json;
+    error_log /var/log/nginx/error.log warn;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${SERVER_NAME};
+
+    access_log /var/log/nginx/mtls_access.log mtls_json;
+    error_log /var/log/nginx/error.log warn;
+
+    ssl_certificate ${TLS_CERT_PATH};
+    ssl_certificate_key ${TLS_KEY_PATH};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 10m;
+    ssl_client_certificate ${MTLS_CLIENT_CA_PATH};
+    ssl_trusted_certificate ${MTLS_CLIENT_CA_PATH};
+    ssl_verify_client ${MTLS_VERIFY_CLIENT};
+    ssl_verify_depth ${MTLS_VERIFY_DEPTH};
+
+    client_max_body_size ${CLIENT_MAX_BODY_SIZE};
+    add_header X-Request-Id $request_id always;
+
+    error_page 495 496 = @tls_client_cert_error;
+
+    location @tls_client_cert_error {
+        default_type application/json;
+        add_header X-Request-Id $request_id always;
+        return 400 '{"status":"tls_error","timestamp":"$time_iso8601","requestId":"$request_id","clientCertDetected":$client_cert_present,"clientCertSummary":{"status":"$client_cert_status","present":$client_cert_present,"verifyResult":"$ssl_client_verify","subjectDn":"$ssl_client_s_dn","issuerDn":"$ssl_client_i_dn","serialNumber":"$ssl_client_serial","validFrom":"$ssl_client_v_start","validTo":"$ssl_client_v_end","fingerprint":"$ssl_client_fingerprint"}}';
+    }
+
+    location / {
+        proxy_pass http://backend_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header X-Client-Cert-Present $client_cert_present;
+        proxy_set_header X-Client-Cert-Status $client_cert_status;
+        proxy_set_header X-Client-Cert-Verify $ssl_client_verify;
+        proxy_set_header X-Client-Cert-Subject $ssl_client_s_dn;
+        proxy_set_header X-Client-Cert-Issuer $ssl_client_i_dn;
+        proxy_set_header X-Client-Cert-Serial $ssl_client_serial;
+        proxy_set_header X-Client-Cert-Valid-From $ssl_client_v_start;
+        proxy_set_header X-Client-Cert-Valid-To $ssl_client_v_end;
+        proxy_set_header X-Client-Cert-Fingerprint $ssl_client_fingerprint;
+        proxy_buffering off;
+    }
+}
